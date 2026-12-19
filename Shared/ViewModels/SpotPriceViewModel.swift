@@ -233,7 +233,11 @@ final class SpotPriceViewModel {
         
         // Fetch from API with current fuse size
         do {
-            let tariff = try await gridTariffService.fetchTariff(forDSO: dsoOrgNo, fuseSize: settings.fuseSize)
+            let tariff = try await gridTariffService.fetchTariff(
+                forDSO: dsoOrgNo,
+                fuseSize: settings.fuseSize,
+                fuseCategory: settings.costProfile.fuseCategory
+            )
             currentTariff = tariff
             settings.cachedTariff = tariff
             if let tariff = tariff {

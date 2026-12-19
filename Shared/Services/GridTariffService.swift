@@ -52,17 +52,25 @@ final class GridTariffService: Sendable {
     }
 
     /// Fetches simplified tariff for a specific DSO
-    func fetchTariff(forDSO orgNo: String, fuseSize: Int = 20) async throws -> SimplifiedTariff? {
-        let cacheKey = "\(orgNo)_\(fuseSize)"
+    func fetchTariff(
+        forDSO orgNo: String,
+        fuseSize: Int = 20,
+        fuseCategory: GridFuseCategory = .house
+    ) async throws -> SimplifiedTariff? {
+        let category = GridFuseChoice.normalized(
+            GridFuseChoice(fuseSize: fuseSize, category: fuseCategory),
+            forGridCompany: orgNo
+        ).category
+        let cacheKey = "\(orgNo)_\(fuseSize)_\(category.rawValue)"
         
         // Check cache first
         if let cached = await cache.get(cacheKey) {
-            logger.info("Returning cached tariff for \(orgNo) @ \(fuseSize)A")
+            logger.info("Returning cached tariff for \(orgNo) @ \(fuseSize)A \(category.rawValue)")
             return cached
         }
         
         if useLocalPresets {
-            let tariff = getLocalPresetTariff(forDSO: orgNo, fuseSize: fuseSize)
+            let tariff = getLocalPresetTariff(forDSO: orgNo, fuseSize: fuseSize, fuseCategory: category)
             if let tariff = tariff {
                 await cache.set(tariff, forKey: cacheKey)
             }
@@ -105,7 +113,7 @@ final class GridTariffService: Sendable {
 
             // Swedish standard taxes (2025/2026)
             let standardEnergyTax = CostProfile.SwedishDefaults.energyTaxOrePerKWh    // öre/kWh incl. VAT, today's row in HistoricalTariffRates
-            let standardCertificateFee = 1.75  // öre/kWh incl. VAT
+            let standardCertificateFee = ElectricityCertificateFee.typicalOrePerKWhInclVAT
             let energyTaxKr = (standardEnergyTax / 100.0) * kWh
             let certificateFeeKr = (standardCertificateFee / 100.0) * kWh
 
@@ -158,8 +166,12 @@ final class GridTariffService: Sendable {
         )
     }
 
-    func localPresetTariff(forDSO orgNo: String, fuseSize: Int) -> SimplifiedTariff? {
-        getLocalPresetTariff(forDSO: orgNo, fuseSize: fuseSize)
+    func localPresetTariff(
+        forDSO orgNo: String,
+        fuseSize: Int,
+        fuseCategory: GridFuseCategory = .house
+    ) -> SimplifiedTariff? {
+        getLocalPresetTariff(forDSO: orgNo, fuseSize: fuseSize, fuseCategory: fuseCategory)
     }
 
     // MARK: - Local Tariff Presets
@@ -177,7 +189,11 @@ final class GridTariffService: Sendable {
         ]
     }
     
-    private func getLocalPresetTariff(forDSO orgNo: String, fuseSize: Int) -> SimplifiedTariff? {
+    private func getLocalPresetTariff(
+        forDSO orgNo: String,
+        fuseSize: Int,
+        fuseCategory: GridFuseCategory = .house
+    ) -> SimplifiedTariff? {
         // Local preset values for 2026 (incl. VAT). User-entered values still win.
         // Fixed fees are monthly, energy is per kWh, power is per kW/month.
         // Where `HistoricalTariffRates` has rows (energy tax, Vaggeryd's fees), today's row
@@ -256,9 +272,18 @@ final class GridTariffService: Sendable {
             matchedSize = availableSizes.min(by: { abs($0 - fuseSize) < abs($1 - fuseSize) }) ?? 20
         }
         
+        let category = GridFuseChoice.normalized(
+            GridFuseChoice(fuseSize: matchedSize, category: fuseCategory),
+            forGridCompany: orgNo
+        ).category
         let fixedFee = data.fuseFees[matchedSize] ?? data.fuseFees[20] ?? 0
         let today = Date()
-        let row = HistoricalTariffRates.gridFee(company: orgNo, fuseSize: matchedSize, on: today)
+        let row = HistoricalTariffRates.gridFee(
+            company: orgNo,
+            fuseSize: matchedSize,
+            fuseCategory: category,
+            on: today
+        )
         let energyTax = HistoricalTariffRates.energyTax(
             for: EnergyTaxRegion.forGridCompany(orgNo),
             on: today
@@ -273,8 +298,12 @@ final class GridTariffService: Sendable {
             validFrom: today,
             validTo: nil,
             energyTaxPerKWh: energyTax,
-            certificateFeePerKWh: 1.75,     // Electricity certificate fee (öre/kWh incl. VAT)
-            fuseSize: matchedSize
+            certificateFeePerKWh: ElectricityCertificateFee.orePerKWhInclVAT(
+                providerId: nil,
+                gridCompanyId: orgNo
+            ),
+            fuseSize: matchedSize,
+            fuseCategory: category
         )
     }
     
@@ -337,8 +366,9 @@ final class GridTariffService: Sendable {
             validFrom: validFrom,
             validTo: validTo,
             energyTaxPerKWh: CostProfile.SwedishDefaults.energyTaxOrePerKWh,
-            certificateFeePerKWh: 1.75,     // Electricity certificate fee (öre/kWh incl. VAT)
-            fuseSize: nil                   // Unknown for API tariffs
+            certificateFeePerKWh: ElectricityCertificateFee.typicalOrePerKWhInclVAT,
+            fuseSize: nil,                  // Unknown for API tariffs
+            fuseCategory: nil
         )
     }
 }
