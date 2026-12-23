@@ -8,6 +8,49 @@
 import Foundation
 import os
 
+/// Distinguishes Vaggeryd's 16 A villa rate from 16 A lägenhet.
+/// Other companies only have one rate per fuse size. Existing 16 A users stay on villa.
+nonisolated enum GridFuseCategory: String, Codable, Sendable, Equatable {
+    case house
+    case apartment
+}
+
+/// One row in the fuse-size picker. Vaggeryd lists 16 A lägenhet separately from 16 A villa.
+nonisolated struct GridFuseChoice: Hashable, Sendable, Identifiable {
+    let fuseSize: Int
+    let category: GridFuseCategory
+
+    var id: String { "\(fuseSize)-\(category.rawValue)" }
+
+    static let commonSizes = [16, 20, 25, 35, 50, 63]
+
+    static func options(forGridCompany company: String?) -> [GridFuseChoice] {
+        if company == "vaggeryd" {
+            return [GridFuseChoice(fuseSize: 16, category: .apartment)]
+                + commonSizes.map { GridFuseChoice(fuseSize: $0, category: .house) }
+        }
+        return commonSizes.map { GridFuseChoice(fuseSize: $0, category: .house) }
+    }
+
+    func label(forGridCompany company: String?) -> String {
+        if company == "vaggeryd", fuseSize == 16 {
+            switch category {
+            case .apartment: return "16 A lägenhet"
+            case .house: return "16 A villa"
+            }
+        }
+        return "\(fuseSize) A"
+    }
+
+    /// 16 A lägenhet only exists at Vaggeryd. Other companies, and other fuse sizes, use villa.
+    static func normalized(_ choice: GridFuseChoice, forGridCompany company: String?) -> GridFuseChoice {
+        if choice.category == .apartment, company != "vaggeryd" || choice.fuseSize != 16 {
+            return GridFuseChoice(fuseSize: choice.fuseSize, category: .house)
+        }
+        return choice
+    }
+}
+
 // MARK: - Cost Profile
 
 nonisolated struct CostProfile: Codable, Equatable, Sendable {
@@ -20,6 +63,7 @@ nonisolated struct CostProfile: Codable, Equatable, Sendable {
     let gridCompanyId: String?
     let gridCompanyName: String?
     let fuseSize: Int?
+    let fuseCategory: GridFuseCategory
     let gridMonthlyFee: Double?
     let gridTransferOrePerKWh: Double?
     let gridCostSource: TariffSource?
@@ -42,6 +86,7 @@ nonisolated struct CostProfile: Codable, Equatable, Sendable {
         gridCompanyId: String?,
         gridCompanyName: String?,
         fuseSize: Int?,
+        fuseCategory: GridFuseCategory = .house,
         gridMonthlyFee: Double?,
         gridTransferOrePerKWh: Double?,
         gridCostSource: TariffSource?,
@@ -63,6 +108,7 @@ nonisolated struct CostProfile: Codable, Equatable, Sendable {
         self.gridCompanyId = gridCompanyId
         self.gridCompanyName = gridCompanyName
         self.fuseSize = fuseSize
+        self.fuseCategory = fuseCategory
         self.gridMonthlyFee = gridMonthlyFee
         self.gridTransferOrePerKWh = gridTransferOrePerKWh
         self.gridCostSource = gridCostSource
@@ -90,6 +136,7 @@ nonisolated struct CostProfile: Codable, Equatable, Sendable {
             gridCompanyId: snapshot.gridCompanyId,
             gridCompanyName: snapshot.gridCompanyName,
             fuseSize: snapshot.fuseSize,
+            fuseCategory: snapshot.fuseCategory.flatMap(GridFuseCategory.init(rawValue:)) ?? .house,
             gridMonthlyFee: snapshot.gridMonthlyFee,
             gridTransferOrePerKWh: snapshot.gridTransferOrePerKWh,
             gridCostSource: snapshot.gridCostSource.flatMap(TariffSource.init(rawValue:)),
@@ -114,6 +161,7 @@ nonisolated struct CostProfile: Codable, Equatable, Sendable {
         case gridCompanyId
         case gridCompanyName
         case fuseSize
+        case fuseCategory
         case gridMonthlyFee
         case gridTransferOrePerKWh
         case gridCostSource
@@ -144,6 +192,7 @@ nonisolated struct CostProfile: Codable, Equatable, Sendable {
             gridCompanyId: try container.decodeIfPresent(String.self, forKey: .gridCompanyId),
             gridCompanyName: try container.decodeIfPresent(String.self, forKey: .gridCompanyName),
             fuseSize: try container.decodeIfPresent(Int.self, forKey: .fuseSize),
+            fuseCategory: try container.decodeIfPresent(GridFuseCategory.self, forKey: .fuseCategory) ?? .house,
             gridMonthlyFee: try container.decodeIfPresent(Double.self, forKey: .gridMonthlyFee),
             gridTransferOrePerKWh: try container.decodeIfPresent(Double.self, forKey: .gridTransferOrePerKWh),
             gridCostSource: try container.decodeIfPresent(TariffSource.self, forKey: .gridCostSource),
@@ -184,6 +233,7 @@ extension CostProfile {
             gridCompanyId: nil,
             gridCompanyName: nil,
             fuseSize: nil,
+            fuseCategory: .house,
             gridMonthlyFee: nil,
             gridTransferOrePerKWh: nil,
             gridCostSource: nil,
@@ -208,6 +258,7 @@ extension CostProfile {
         gridCompanyId: String? = nil,
         gridCompanyName: String? = nil,
         fuseSize: Int? = nil,
+        fuseCategory: GridFuseCategory? = nil,
         gridMonthlyFee: Double? = nil,
         gridTransferOrePerKWh: Double? = nil,
         gridCostSource: TariffSource? = nil,
@@ -228,6 +279,7 @@ extension CostProfile {
             gridCompanyId: gridCompanyId ?? self.gridCompanyId,
             gridCompanyName: gridCompanyName ?? self.gridCompanyName,
             fuseSize: fuseSize ?? self.fuseSize,
+            fuseCategory: fuseCategory ?? self.fuseCategory,
             gridMonthlyFee: gridMonthlyFee ?? self.gridMonthlyFee,
             gridTransferOrePerKWh: gridTransferOrePerKWh ?? self.gridTransferOrePerKWh,
             gridCostSource: gridCostSource ?? self.gridCostSource,
@@ -246,6 +298,7 @@ extension CostProfile {
         gridCompanyId: String? = nil,
         gridCompanyName: String? = nil,
         fuseSize: Int? = nil,
+        fuseCategory: GridFuseCategory? = nil,
         confidence: CostConfidence? = nil,
         source: TariffSource? = nil
     ) -> CostProfile {
@@ -259,6 +312,7 @@ extension CostProfile {
             gridCompanyId: gridCompanyId,
             gridCompanyName: gridCompanyName,
             fuseSize: fuseSize,
+            fuseCategory: fuseCategory ?? self.fuseCategory,
             gridMonthlyFee: nil,
             gridTransferOrePerKWh: nil,
             gridCostSource: nil,
@@ -288,6 +342,7 @@ extension CostProfile {
             gridCompanyId: gridCompanyId,
             gridCompanyName: gridCompanyName,
             fuseSize: fuseSize,
+            fuseCategory: fuseCategory,
             gridMonthlyFee: gridMonthlyFee,
             gridTransferOrePerKWh: gridTransferOrePerKWh,
             gridCostSource: gridCostSource,
@@ -321,6 +376,7 @@ extension CostProfile {
             gridCompanyId: gridCompanyId,
             gridCompanyName: gridCompanyName,
             fuseSize: fuseSize,
+            fuseCategory: fuseCategory,
             gridMonthlyFee: gridMonthlyFee,
             gridTransferOrePerKWh: gridTransferOrePerKWh,
             gridCostSource: gridCostSource,
@@ -1054,6 +1110,7 @@ nonisolated struct GridFeeRate: Sendable {
     let validFrom: Date
     let gridCompanyId: String
     let fuseSize: Int
+    let fuseCategory: GridFuseCategory
     /// kr per month.
     let monthlyFee: Double
     /// öre/kWh.
@@ -1077,21 +1134,30 @@ nonisolated struct GridFeeRate: Sendable {
 /// - A new year only needs new rows here, plus a bump of `version`.
 nonisolated enum HistoricalTariffRates {
     /// Bump when the table below changes, so saved history is priced again once.
-    static let version = 3
+    static let version = 4
 
     static let energyTaxRates: [EnergyTaxRate] = [
         EnergyTaxRate(validFrom: day(2025, 1, 1), region: .standard, orePerKWhInclVAT: 54.875),
         EnergyTaxRate(validFrom: day(2026, 1, 1), region: .standard, orePerKWhInclVAT: 45.0),
-        EnergyTaxRate(validFrom: day(2026, 1, 1), region: .reducedNorth, orePerKWhInclVAT: 33.0)
+        EnergyTaxRate(validFrom: day(2026, 1, 1), region: .reducedNorth, orePerKWhInclVAT: 33.0),
+        EnergyTaxRate(validFrom: day(2027, 1, 1), region: .standard, orePerKWhInclVAT: 45.25),
+        EnergyTaxRate(validFrom: day(2027, 1, 1), region: .reducedNorth, orePerKWhInclVAT: 33.25)
     ]
 
-    /// Vaggeryds Energi (Vaggeryds Elnät), säkringsabonnemang for houses ("villa"), in kr/mån
-    /// as the price list states them. The cheaper "16 A lgh" (flat) rate is not in the table,
-    /// so a 16 A preset is always the house rate. Säkringskunder pay no effect fee; effect
-    /// subscriptions only apply above 200 A.
-    /// Source: vaggerydsenergi.se/tjanster/elnat/elnatsavgifter, archived by the Wayback Machine
-    /// (2024-06-13, 2024-12-08, 2025-03-24, 2025-10-13) and the live page for 2026.
-    /// The list valid until 2024-01-31 is not here: when it started is not documented.
+    /// Vaggeryds Energi (Vaggeryds Elnät), säkringsabonnemang in kr/mån as the price list
+    /// states them, including VAT. 16 A is the villa rate; 16 A lägenhet is a separate
+    /// cheaper row (`fuseCategory == .apartment`). Existing 16 A users stay on villa.
+    ///
+    /// 16 A lägenhet is on the live 2026 and 2027 lists. The Wayback copies of 2024-02-01
+    /// and 2025-02-01 used here only list villa sizes, so there is no earlier lägenhet
+    /// row. A date before the first row uses the first row (200 kr/mån from 2026-01-01).
+    ///
+    /// Säkringskunder pay no effect fee. Vaggeryds Energi states it will not introduce
+    /// residential effect tariffs. From 2027, effect subscriptions start above 63 A.
+    /// Source: vaggerydsenergi.se/tjanster/elnat/elnatsavgifter, archived by the Wayback
+    /// Machine (2024-06-13, 2024-12-08, 2025-03-24, 2025-10-13) and the live page for
+    /// 2026 and 2027. The list valid until 2024-01-31 is not here: when it started is
+    /// not documented.
     static let gridFeeRates: [GridFeeRate] =
         gridRows(
             company: "vaggeryd",
@@ -1113,6 +1179,29 @@ nonisolated enum HistoricalTariffRates {
             monthlyFees: [16: 458, 20: 742, 25: 975, 35: 1_233, 50: 1_967, 63: 2_475],
             transferOrePerKWh: 29.75,
             powerFeeKrPerKW: nil
+        ) +
+        gridRows(
+            company: "vaggeryd",
+            from: day(2026, 1, 1),
+            monthlyFees: [16: 200],
+            transferOrePerKWh: 29.75,
+            powerFeeKrPerKW: nil,
+            fuseCategory: .apartment
+        ) +
+        gridRows(
+            company: "vaggeryd",
+            from: day(2027, 1, 1),
+            monthlyFees: [16: 483, 20: 750, 25: 1_000, 35: 1_292, 50: 2_083, 63: 2_625],
+            transferOrePerKWh: 31.0,
+            powerFeeKrPerKW: nil
+        ) +
+        gridRows(
+            company: "vaggeryd",
+            from: day(2027, 1, 1),
+            monthlyFees: [16: 208],
+            transferOrePerKWh: 31.0,
+            powerFeeKrPerKW: nil,
+            fuseCategory: .apartment
         )
 
     static func energyTax(for region: EnergyTaxRegion, on date: Date) -> Double? {
@@ -1120,8 +1209,17 @@ nonisolated enum HistoricalTariffRates {
         return row(in: rows, on: date, validFrom: \.validFrom)?.orePerKWhInclVAT
     }
 
-    static func gridFee(company gridCompanyId: String, fuseSize: Int, on date: Date) -> GridFeeRate? {
-        let rows = gridFeeRates.filter { $0.gridCompanyId == gridCompanyId && $0.fuseSize == fuseSize }
+    static func gridFee(
+        company gridCompanyId: String,
+        fuseSize: Int,
+        fuseCategory: GridFuseCategory = .house,
+        on date: Date
+    ) -> GridFeeRate? {
+        let rows = gridFeeRates.filter {
+            $0.gridCompanyId == gridCompanyId
+                && $0.fuseSize == fuseSize
+                && $0.fuseCategory == fuseCategory
+        }
         return row(in: rows, on: date, validFrom: \.validFrom)
     }
 
@@ -1132,8 +1230,8 @@ nonisolated enum HistoricalTariffRates {
     }
 
     /// First day the table no longer covers. The latest rows are the price lists and the
-    /// energy tax for 2026; what applies after that is not known yet.
-    static let documentedUntil = day(2027, 1, 1)
+    /// energy tax for 2027; what applies after that is not known yet.
+    static let documentedUntil = day(2028, 1, 1)
 
     /// True when the table holds the grid fees that applied on `date`: on or after the
     /// company's first row and before `documentedUntil`. Before the first row the first
@@ -1167,7 +1265,7 @@ nonisolated enum HistoricalTariffRates {
         if profile.gridCostSource != .userEntered,
            let company = profile.gridCompanyId,
            let fuse = profile.fuseSize,
-           let row = gridFee(company: company, fuseSize: fuse, on: date) {
+           let row = gridFee(company: company, fuseSize: fuse, fuseCategory: profile.fuseCategory, on: date) {
             if let current = profile.gridMonthlyFee, abs(current - row.monthlyFee) > 0.0001 {
                 fee = row.monthlyFee
             }
@@ -1196,13 +1294,15 @@ nonisolated enum HistoricalTariffRates {
         from validFrom: Date,
         monthlyFees: [Int: Double],
         transferOrePerKWh: Double,
-        powerFeeKrPerKW: Double?
+        powerFeeKrPerKW: Double?,
+        fuseCategory: GridFuseCategory = .house
     ) -> [GridFeeRate] {
         monthlyFees.keys.sorted().map { fuse in
             GridFeeRate(
                 validFrom: validFrom,
                 gridCompanyId: company,
                 fuseSize: fuse,
+                fuseCategory: fuseCategory,
                 monthlyFee: monthlyFees[fuse] ?? 0,
                 transferOrePerKWh: transferOrePerKWh,
                 powerFeeKrPerKW: powerFeeKrPerKW
@@ -1229,30 +1329,59 @@ nonisolated enum HistoricalTariffRatesGuard {
         let fees2024: [Int: Double] = [16: 427, 20: 688, 25: 906, 35: 1_146, 50: 1_823, 63: 2_292]
         let fees2025: [Int: Double] = [16: 442, 20: 711, 25: 938, 35: 1_186, 50: 1_887, 63: 2_372]
         let fees2026: [Int: Double] = [16: 458, 20: 742, 25: 975, 35: 1_233, 50: 1_967, 63: 2_475]
+        let fees2027: [Int: Double] = [16: 483, 20: 750, 25: 1_000, 35: 1_292, 50: 2_083, 63: 2_625]
         let in2024 = HistoricalTariffRates.day(2024, 11, 15)
         let lastOfJanuary2025 = HistoricalTariffRates.day(2025, 2, 1).addingTimeInterval(-1)
         let firstOfFebruary2025 = HistoricalTariffRates.day(2025, 2, 1)
         let in2025 = HistoricalTariffRates.day(2025, 6, 1)
         let lastOf2025 = HistoricalTariffRates.day(2026, 1, 1).addingTimeInterval(-1)
         let in2026 = HistoricalTariffRates.day(2026, 1, 1)
-        let in2027 = HistoricalTariffRates.day(2027, 3, 1)
+        let lastOf2026 = HistoricalTariffRates.day(2027, 1, 1).addingTimeInterval(-1)
+        let in2027 = HistoricalTariffRates.day(2027, 1, 1)
+        let inLate2027 = HistoricalTariffRates.day(2027, 3, 1)
 
-        for (date, tax) in [(in2024, 54.875), (in2025, 54.875), (lastOf2025, 54.875), (in2026, 45.0), (in2027, 45.0)] {
+        for (date, tax) in [
+            (in2024, 54.875), (in2025, 54.875), (lastOf2025, 54.875),
+            (in2026, 45.0), (lastOf2026, 45.0), (in2027, 45.25), (inLate2027, 45.25)
+        ] {
             check(HistoricalTariffRates.energyTax(for: .standard, on: date) == tax, "energy tax \(date)")
         }
         check(HistoricalTariffRates.energyTax(for: .reducedNorth, on: in2025) == 33.0, "reduced north keeps 33 before 2026")
+        check(HistoricalTariffRates.energyTax(for: .reducedNorth, on: in2026) == 33.0, "reduced north 2026")
+        check(HistoricalTariffRates.energyTax(for: .reducedNorth, on: in2027) == 33.25, "reduced north 2027")
 
-        func expect(_ fees: [Int: Double], transfer: Double, on dates: [Date], _ label: String) {
+        func expect(
+            _ fees: [Int: Double],
+            transfer: Double,
+            on dates: [Date],
+            _ label: String,
+            category: GridFuseCategory = .house
+        ) {
             for fuse in fees.keys.sorted() {
                 for date in dates {
-                    let row = HistoricalTariffRates.gridFee(company: "vaggeryd", fuseSize: fuse, on: date)
-                    check(row?.monthlyFee == fees[fuse] && row?.transferOrePerKWh == transfer && row?.powerFeeKrPerKW == nil, "vaggeryd \(label) \(fuse) A")
+                    let row = HistoricalTariffRates.gridFee(
+                        company: "vaggeryd",
+                        fuseSize: fuse,
+                        fuseCategory: category,
+                        on: date
+                    )
+                    check(
+                        row?.monthlyFee == fees[fuse] && row?.transferOrePerKWh == transfer && row?.powerFeeKrPerKW == nil,
+                        "vaggeryd \(label) \(fuse) A \(category.rawValue)"
+                    )
                 }
             }
         }
         expect(fees2024, transfer: 27.50, on: [in2024, lastOfJanuary2025], "2024-02-01")
         expect(fees2025, transfer: 28.5, on: [firstOfFebruary2025, in2025, lastOf2025], "2025-02-01")
-        expect(fees2026, transfer: 29.75, on: [in2026, in2027], "2026-01-01")
+        expect(fees2026, transfer: 29.75, on: [in2026, lastOf2026], "2026-01-01")
+        expect(fees2027, transfer: 31.0, on: [in2027, inLate2027], "2027-01-01")
+        expect([16: 200], transfer: 29.75, on: [in2024, in2026, lastOf2026], "16 A lägenhet 2026", category: .apartment)
+        expect([16: 208], transfer: 31.0, on: [in2027, inLate2027], "16 A lägenhet 2027", category: .apartment)
+        check(
+            HistoricalTariffRates.gridFee(company: "vaggeryd", fuseSize: 16, on: in2026)?.monthlyFee == 458,
+            "16 A without category stays villa"
+        )
         check(!HistoricalTariffRates.gridFeeRates.contains { $0.powerFeeKrPerKW != nil }, "no effect fee for säkringskunder")
 
         // A profile with 2026 preset values, priced for 2025 and back again.
@@ -1270,6 +1399,29 @@ nonisolated enum HistoricalTariffRatesGuard {
         check(asJanuary2025.gridMonthlyFee == 427 && asJanuary2025.gridTransferOrePerKWh == 27.50, "2026 preset priced for January 2025")
         check(HistoricalTariffRates.profile(as2025, forPeriodStarting: in2026) == preset2026, "back to 2026")
         check(HistoricalTariffRates.profile(preset2026, forPeriodStarting: in2026) == preset2026, "2026 unchanged")
+        let as2027 = HistoricalTariffRates.profile(preset2026, forPeriodStarting: in2027)
+        check(as2027.gridMonthlyFee == 483 && as2027.gridTransferOrePerKWh == 31.0 && as2027.energyTaxOrePerKWh == 45.25, "2026 villa preset priced for 2027")
+        let apartment2026 = preset2026.updating(fuseCategory: .apartment, gridMonthlyFee: 200)
+        let apartmentAs2025 = HistoricalTariffRates.profile(apartment2026, forPeriodStarting: in2025)
+        check(apartmentAs2025.gridMonthlyFee == 200 && apartmentAs2025.gridTransferOrePerKWh == 29.75, "lägenhet before first row uses 2026 fee")
+        let apartmentAs2027 = HistoricalTariffRates.profile(apartment2026, forPeriodStarting: in2027)
+        check(apartmentAs2027.gridMonthlyFee == 208 && apartmentAs2027.gridTransferOrePerKWh == 31.0, "lägenhet 2027")
+
+        let lghLabel = GridFuseChoice(fuseSize: 16, category: .apartment).label(forGridCompany: "vaggeryd")
+        let villaLabel = GridFuseChoice(fuseSize: 16, category: .house).label(forGridCompany: "vaggeryd")
+        check(lghLabel == "16 A lägenhet" && !lghLabel.contains("·") && !lghLabel.lowercased().contains("tariff"), "lägenhet label")
+        check(villaLabel == "16 A villa", "villa label")
+        check(GridFuseChoice(fuseSize: 16, category: .house).label(forGridCompany: "jonkoping") == "16 A", "other DSO 16 A")
+        check(
+            GridFuseChoice.options(forGridCompany: "vaggeryd").contains { $0.category == .apartment && $0.fuseSize == 16 },
+            "vaggeryd picker offers lägenhet"
+        )
+        check(
+            !GridFuseChoice.options(forGridCompany: "jonkoping").contains { $0.category == .apartment },
+            "other DSO picker has no lägenhet row"
+        )
+        check(ElectricityCertificateFee.orePerKWhInclVAT(providerId: "vaggeryd", gridCompanyId: "vaggeryd") == 0, "vaggeryd bundles elcertifikat")
+        check(ElectricityCertificateFee.orePerKWhInclVAT(providerId: "tibber", gridCompanyId: "jonkoping") == 1.75, "others keep elcertifikat line")
 
         // Typed in by the user: grid fees stay, energy tax follows the table.
         let typed = preset2026.updating(gridMonthlyFee: 300, gridTransferOrePerKWh: 20, gridCostSource: .userEntered)
@@ -1364,11 +1516,13 @@ nonisolated enum HistoryPreliminaryGuard {
         let in2025 = HistoricalTariffRates.day(2025, 6, 1)
         let before2024List = HistoricalTariffRates.day(2024, 1, 15)
         let in2027 = HistoricalTariffRates.day(2027, 2, 1)
+        let in2028 = HistoricalTariffRates.day(2028, 2, 1)
         check(!HistoryPreliminary.costIsPreliminary(profile: user, at: in2025, versions: []), "user values are settled")
         check(!HistoryPreliminary.costIsPreliminary(profile: preset, at: in2025, versions: []), "preset with a documented row")
+        check(!HistoryPreliminary.costIsPreliminary(profile: preset, at: in2027, versions: []), "preset with a 2027 row")
         check(HistoryPreliminary.costIsPreliminary(profile: preset, at: before2024List, versions: []), "preset before the first row")
-        check(HistoryPreliminary.costIsPreliminary(profile: preset, at: in2027, versions: []), "preset after the last documented row")
-        check(HistoryPreliminary.costIsPreliminary(profile: user, at: in2027, versions: []), "energy tax after the table")
+        check(HistoryPreliminary.costIsPreliminary(profile: preset, at: in2028, versions: []), "preset after the last documented row")
+        check(HistoryPreliminary.costIsPreliminary(profile: user, at: in2028, versions: []), "energy tax after the table")
         check(HistoryPreliminary.costIsPreliminary(profile: guessed, at: in2025, versions: []), "guessed retail price")
         if noGrid.gridCostSource == nil || noGrid.gridCostSource == .defaultEstimate {
             check(HistoryPreliminary.costIsPreliminary(profile: noGrid, at: in2025, versions: []), "no grid source")

@@ -149,6 +149,54 @@ struct SimplifiedTariff: Equatable, Sendable, Codable {
     
     // Fuse size this tariff is for (in amperes)
     let fuseSize: Int?
+    /// Nil in older cached tariffs means villa / the only rate for this fuse size.
+    let fuseCategory: GridFuseCategory?
+
+    private enum CodingKeys: String, CodingKey {
+        case dsoName, dsoOrgNo, monthlyFixedFee, energyTariffPerKWh, powerTariffPerKW
+        case validFrom, validTo, energyTaxPerKWh, certificateFeePerKWh, fuseSize, fuseCategory
+    }
+
+    init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        dsoName = try container.decode(String.self, forKey: .dsoName)
+        dsoOrgNo = try container.decode(String.self, forKey: .dsoOrgNo)
+        monthlyFixedFee = try container.decode(Double.self, forKey: .monthlyFixedFee)
+        energyTariffPerKWh = try container.decode(Double.self, forKey: .energyTariffPerKWh)
+        powerTariffPerKW = try container.decodeIfPresent(Double.self, forKey: .powerTariffPerKW)
+        validFrom = try container.decode(Date.self, forKey: .validFrom)
+        validTo = try container.decodeIfPresent(Date.self, forKey: .validTo)
+        energyTaxPerKWh = try container.decode(Double.self, forKey: .energyTaxPerKWh)
+        certificateFeePerKWh = try container.decode(Double.self, forKey: .certificateFeePerKWh)
+        fuseSize = try container.decodeIfPresent(Int.self, forKey: .fuseSize)
+        fuseCategory = try container.decodeIfPresent(GridFuseCategory.self, forKey: .fuseCategory)
+    }
+
+    init(
+        dsoName: String,
+        dsoOrgNo: String,
+        monthlyFixedFee: Double,
+        energyTariffPerKWh: Double,
+        powerTariffPerKW: Double?,
+        validFrom: Date,
+        validTo: Date?,
+        energyTaxPerKWh: Double,
+        certificateFeePerKWh: Double,
+        fuseSize: Int?,
+        fuseCategory: GridFuseCategory? = nil
+    ) {
+        self.dsoName = dsoName
+        self.dsoOrgNo = dsoOrgNo
+        self.monthlyFixedFee = monthlyFixedFee
+        self.energyTariffPerKWh = energyTariffPerKWh
+        self.powerTariffPerKW = powerTariffPerKW
+        self.validFrom = validFrom
+        self.validTo = validTo
+        self.energyTaxPerKWh = energyTaxPerKWh
+        self.certificateFeePerKWh = certificateFeePerKWh
+        self.fuseSize = fuseSize
+        self.fuseCategory = fuseCategory
+    }
 }
 
 /// Multiple tariff options for different fuse sizes
@@ -433,9 +481,9 @@ struct ProviderCostMetadata: Sendable {
                 badgeText: "Defaults tillgängliga",
                 badgeIcon: "info.circle.fill",
                 badgeColor: "blue",
-                surchargeHint: "Vaggeryd default: 6 öre",
+                surchargeHint: "Vaggeryd: 7,5 öre (påslag och elcertifikat)",
                 monthlyFeeHint: "Vaggeryd default: 39 kr",
-                helpText: "Uppskattade defaults används om du lämnar 0. Ange exakta värden från ditt avtal för bästa precision."
+                helpText: "Elcertifikat ingår i Vaggeryds påslag, inte som egen rad. Ange beloppen som på fakturan, inklusive moms."
             )
         default:
             return ProviderCostMetadata(
@@ -462,14 +510,16 @@ enum ProviderDefaults {
         isRealTime: false
     )
     
-    /// Vaggeryd Energi default values (2025)
-    /// Note: Vaggeryd only provides consumption data, not pricing
-    /// These are typical values for their spot price contracts
+    /// Vaggeryd Energi default values.
+    /// Note: Vaggeryd only provides consumption data, not pricing.
+    /// Taxa KVART KONSUMENT bills "Fasta påslag" + "Rörliga kostnader" (elcertifikat
+    /// included) as 6,00 öre/kWh excluding VAT = 7,50 öre/kWh including VAT. Elcertifikat
+    /// is not a separate invoice line, so `certificateFeePerKWh` is 0.
     static let vaggeryd = ProviderCostInfo(
-        surchargePerKWh: 6.0,          // ~6 öre/kWh påslag (estimated)
+        surchargePerKWh: 7.5,
         monthlyFee: 39.0,              // 39 kr/mån (estimated)
         energyTaxPerKWh: 45.0,         // Standard svensk energiskatt 2026
-        certificateFeePerKWh: 1.75,    // Genomsnittlig elcertifikatavgift
+        certificateFeePerKWh: 0,
         isRealTime: false
     )
 
@@ -492,6 +542,22 @@ enum ProviderDefaults {
         default:
             return generic
         }
+    }
+}
+
+/// Elcertifikat is usually a separate öre/kWh line. Vaggeryds Energi includes it in the
+/// retailer's "Rörliga kostnader", so adding the typical 1,75 öre on top double-counts.
+nonisolated enum ElectricityCertificateFee {
+    static let typicalOrePerKWhInclVAT = 1.75
+
+    static func isBundledInRetailMarkup(providerId: String?, gridCompanyId: String?) -> Bool {
+        providerId == "vaggeryd" || gridCompanyId == "vaggeryd"
+    }
+
+    static func orePerKWhInclVAT(providerId: String?, gridCompanyId: String?) -> Double {
+        isBundledInRetailMarkup(providerId: providerId, gridCompanyId: gridCompanyId)
+            ? 0
+            : typicalOrePerKWhInclVAT
     }
 }
 

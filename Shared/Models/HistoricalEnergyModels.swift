@@ -51,6 +51,8 @@ nonisolated struct HistoricalCostProfileSnapshot: Codable, Equatable, Sendable {
     let gridCompanyId: String?
     let gridCompanyName: String?
     let fuseSize: Int?
+    /// `GridFuseCategory.rawValue`. Nil in older snapshots means villa / the only 16 A rate.
+    let fuseCategory: String?
     let gridMonthlyFee: Double?
     let gridTransferOrePerKWh: Double?
     let gridCostSource: String?
@@ -73,6 +75,7 @@ nonisolated struct HistoricalCostProfileSnapshot: Codable, Equatable, Sendable {
         self.gridCompanyId = profile.gridCompanyId
         self.gridCompanyName = profile.gridCompanyName
         self.fuseSize = profile.fuseSize
+        self.fuseCategory = profile.fuseCategory == .house ? nil : profile.fuseCategory.rawValue
         self.gridMonthlyFee = profile.gridMonthlyFee
         self.gridTransferOrePerKWh = profile.gridTransferOrePerKWh
         self.gridCostSource = profile.gridCostSource?.rawValue
@@ -84,6 +87,31 @@ nonisolated struct HistoricalCostProfileSnapshot: Codable, Equatable, Sendable {
         self.tariffLastUpdated = profile.tariffLastUpdated
         self.tariffValidUntil = profile.tariffValidUntil
         self.capturedAt = capturedAt
+    }
+
+    init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        priceArea = try container.decode(String.self, forKey: .priceArea)
+        retailContractType = try container.decode(String.self, forKey: .retailContractType)
+        retailerMarkupOrePerKWh = try container.decode(Double.self, forKey: .retailerMarkupOrePerKWh)
+        contractPriceOrePerKWh = try container.decodeIfPresent(Double.self, forKey: .contractPriceOrePerKWh)
+        retailerMonthlyFee = try container.decode(Double.self, forKey: .retailerMonthlyFee)
+        retailContractSource = try container.decodeIfPresent(String.self, forKey: .retailContractSource)
+        gridCompanyId = try container.decodeIfPresent(String.self, forKey: .gridCompanyId)
+        gridCompanyName = try container.decodeIfPresent(String.self, forKey: .gridCompanyName)
+        fuseSize = try container.decodeIfPresent(Int.self, forKey: .fuseSize)
+        fuseCategory = try container.decodeIfPresent(String.self, forKey: .fuseCategory)
+        gridMonthlyFee = try container.decodeIfPresent(Double.self, forKey: .gridMonthlyFee)
+        gridTransferOrePerKWh = try container.decodeIfPresent(Double.self, forKey: .gridTransferOrePerKWh)
+        gridCostSource = try container.decodeIfPresent(String.self, forKey: .gridCostSource)
+        energyTaxOrePerKWh = try container.decode(Double.self, forKey: .energyTaxOrePerKWh)
+        certificateFeeOrePerKWh = try container.decode(Double.self, forKey: .certificateFeeOrePerKWh)
+        vatRate = try container.decode(Double.self, forKey: .vatRate)
+        confidence = try container.decode(String.self, forKey: .confidence)
+        source = try container.decode(String.self, forKey: .source)
+        tariffLastUpdated = try container.decodeIfPresent(Date.self, forKey: .tariffLastUpdated)
+        tariffValidUntil = try container.decodeIfPresent(Date.self, forKey: .tariffValidUntil)
+        capturedAt = try container.decode(Date.self, forKey: .capturedAt)
     }
 
     nonisolated static func encodedData(_ snapshot: HistoricalCostProfileSnapshot) -> Data? {

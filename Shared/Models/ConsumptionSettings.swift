@@ -399,6 +399,7 @@ final class ConsumptionSettings {
     private static func refreshingRates(
         _ profile: CostProfile,
         cachedTariff: SimplifiedTariff?,
+        selectedProviderId: String = "",
         now: Date = Date()
     ) -> (profile: CostProfile, cachedTariff: SimplifiedTariff?) {
         var next = HistoricalTariffRates.profile(profile, forPeriodStarting: now)
@@ -412,20 +413,46 @@ final class ConsumptionSettings {
             next = next.settingEffectTariff(nil)
         }
 
+        // Vaggeryds Energi includes elcertifikat in the retailer's rörliga kostnader.
+        // Older profiles copied the typical 1,75 öre line on top of that.
+        if ElectricityCertificateFee.isBundledInRetailMarkup(
+            providerId: selectedProviderId,
+            gridCompanyId: next.gridCompanyId
+        ), next.certificateFeeOrePerKWh != 0 {
+            next = next.updating(certificateFeeOrePerKWh: 0)
+        }
+
         // The cached preset tariff follows today's rows too.
         if let tariff = nextTariff,
-           let fuse = tariff.fuseSize ?? next.fuseSize,
-           let row = HistoricalTariffRates.gridFee(company: tariff.dsoOrgNo, fuseSize: fuse, on: now) {
-            let tax = HistoricalTariffRates.energyTax(
-                for: EnergyTaxRegion.forGridCompany(tariff.dsoOrgNo),
+           let fuse = tariff.fuseSize ?? next.fuseSize {
+            let category = tariff.fuseCategory ?? next.fuseCategory
+            if let row = HistoricalTariffRates.gridFee(
+                company: tariff.dsoOrgNo,
+                fuseSize: fuse,
+                fuseCategory: category,
                 on: now
-            )
-            let isOutdated = abs(tariff.monthlyFixedFee - row.monthlyFee) > 0.01
-                || abs(tariff.energyTariffPerKWh * 100.0 - row.transferOrePerKWh) > 0.01
-                || (tax.map { abs(tariff.energyTaxPerKWh - $0) > 0.001 } ?? false)
-            if isOutdated,
-               let fresh = GridTariffService().localPresetTariff(forDSO: tariff.dsoOrgNo, fuseSize: fuse) {
-                nextTariff = fresh
+            ) {
+                let tax = HistoricalTariffRates.energyTax(
+                    for: EnergyTaxRegion.forGridCompany(tariff.dsoOrgNo),
+                    on: now
+                )
+                let expectedCertificate = ElectricityCertificateFee.orePerKWhInclVAT(
+                    providerId: selectedProviderId,
+                    gridCompanyId: tariff.dsoOrgNo
+                )
+                let isOutdated = abs(tariff.monthlyFixedFee - row.monthlyFee) > 0.01
+                    || abs(tariff.energyTariffPerKWh * 100.0 - row.transferOrePerKWh) > 0.01
+                    || (tax.map { abs(tariff.energyTaxPerKWh - $0) > 0.001 } ?? false)
+                    || abs(tariff.certificateFeePerKWh - expectedCertificate) > 0.001
+                    || (tariff.fuseCategory ?? .house) != category
+                if isOutdated,
+                   let fresh = GridTariffService().localPresetTariff(
+                    forDSO: tariff.dsoOrgNo,
+                    fuseSize: fuse,
+                    fuseCategory: category
+                   ) {
+                    nextTariff = fresh
+                }
             }
         }
 
@@ -635,11 +662,15 @@ final class ConsumptionSettings {
             gridCompanyId: selectedDSOOrgNo.isEmpty ? cachedTariff?.dsoOrgNo : selectedDSOOrgNo,
             gridCompanyName: cachedTariff?.dsoName,
             fuseSize: fuseSize,
+            fuseCategory: cachedTariff?.fuseCategory ?? .house,
             gridMonthlyFee: cachedTariff?.monthlyFixedFee,
             gridTransferOrePerKWh: cachedTariff.map { $0.energyTariffPerKWh * 100.0 },
             gridCostSource: cachedTariff == nil ? nil : .localPreset,
             energyTaxOrePerKWh: cachedTariff?.energyTaxPerKWh ?? fallback.energyTaxOrePerKWh,
-            certificateFeeOrePerKWh: cachedTariff?.certificateFeePerKWh ?? fallback.certificateFeeOrePerKWh,
+            certificateFeeOrePerKWh: ElectricityCertificateFee.orePerKWhInclVAT(
+                providerId: nil,
+                gridCompanyId: selectedDSOOrgNo.isEmpty ? cachedTariff?.dsoOrgNo : selectedDSOOrgNo
+            ),
             vatRate: fallback.vatRate,
             effectTariff: cachedTariff?.powerTariffPerKW.map {
                 EffectTariff(
@@ -702,7 +733,11 @@ final class ConsumptionSettings {
         // Migrate legacy credentials if needed
         migrateFromLegacyIfNeeded()
 
-        let refreshed = Self.refreshingRates(costProfile, cachedTariff: Self.loadCachedTariff())
+        let refreshed = Self.refreshingRates(
+            costProfile,
+            cachedTariff: Self.loadCachedTariff(),
+            selectedProviderId: initialSelectedProviderId
+        )
         self.costProfile = refreshed.profile
         if let tariff = refreshed.cachedTariff {
             self.cachedTariff = tariff

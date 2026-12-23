@@ -44,17 +44,9 @@ struct SettingsGridSection: View {
                         }
                     }
 
-                    Picker("Säkringsstorlek", selection: $settings.fuseSize) {
-                        Text("16A").tag(16)
-                        Text("20A").tag(20)
-                        Text("25A").tag(25)
-                        Text("35A").tag(35)
-                        Text("50A").tag(50)
-                        Text("63A").tag(63)
-                    }
-                    .onChange(of: settings.fuseSize) { _, newValue in
-                        Task {
-                            await updateFuseSize(newValue)
+                    Picker("Säkring", selection: fuseChoiceBinding) {
+                        ForEach(GridFuseChoice.options(forGridCompany: settings.selectedDSOOrgNo)) { choice in
+                            Text(choice.label(forGridCompany: settings.selectedDSOOrgNo)).tag(choice)
                         }
                     }
 
@@ -183,20 +175,34 @@ struct SettingsGridSection: View {
         isLoadingDSOs = false
     }
 
-    private func updateGridCompany(_ dsoId: String, preferImportedValues: Bool = false) async {
+    private func updateGridCompany(
+        _ dsoId: String,
+        preferImportedValues: Bool = false,
+        fuseChoice requestedFuse: GridFuseChoice? = nil
+    ) async {
+        let fuseChoice = GridFuseChoice.normalized(
+            requestedFuse ?? GridFuseChoice(fuseSize: settings.fuseSize, category: settings.costProfile.fuseCategory),
+            forGridCompany: dsoId.isEmpty ? nil : dsoId
+        )
+        settings.fuseSize = fuseChoice.fuseSize
+
         guard !dsoId.isEmpty else {
             settings.costProfile = settings.costProfile
                 .removingGridCosts(
                     gridCompanyId: nil,
                     gridCompanyName: nil,
-                    fuseSize: settings.fuseSize
+                    fuseSize: fuseChoice.fuseSize,
+                    fuseCategory: fuseChoice.category
                 )
                 .applyingInferredConfidence(configuredSource: .userEntered)
             settings.cachedTariff = nil
             return
         }
-
-        let tariff = try? await gridTariffService.fetchTariff(forDSO: dsoId, fuseSize: settings.fuseSize)
+        let tariff = try? await gridTariffService.fetchTariff(
+            forDSO: dsoId,
+            fuseSize: fuseChoice.fuseSize,
+            fuseCategory: fuseChoice.category
+        )
         settings.cachedTariff = tariff
 
         if let tariff {
@@ -204,12 +210,16 @@ struct SettingsGridSection: View {
             var next = settings.costProfile.updating(
                 gridCompanyId: dsoId,
                 gridCompanyName: tariff.dsoName,
-                fuseSize: settings.fuseSize,
+                fuseSize: tariff.fuseSize ?? fuseChoice.fuseSize,
+                fuseCategory: tariff.fuseCategory ?? fuseChoice.category,
                 gridMonthlyFee: shouldPreserveManualGridCosts ? settings.costProfile.gridMonthlyFee : tariff.monthlyFixedFee,
                 gridTransferOrePerKWh: shouldPreserveManualGridCosts ? settings.costProfile.gridTransferOrePerKWh : tariff.energyTariffPerKWh * 100.0,
                 gridCostSource: shouldPreserveManualGridCosts ? .userEntered : .localPreset,
                 energyTaxOrePerKWh: tariff.energyTaxPerKWh,
-                certificateFeeOrePerKWh: tariff.certificateFeePerKWh,
+                certificateFeeOrePerKWh: ElectricityCertificateFee.orePerKWhInclVAT(
+                    providerId: settings.selectedProviderId,
+                    gridCompanyId: dsoId
+                ),
                 confidence: .userConfigured,
                 source: shouldPreserveManualGridCosts ? settings.costProfile.source : .localPreset,
                 tariffLastUpdated: Date(),
@@ -234,7 +244,8 @@ struct SettingsGridSection: View {
                 settings.costProfile = settings.costProfile.updating(
                     gridCompanyId: dsoId,
                     gridCompanyName: selectedDSOName,
-                    fuseSize: settings.fuseSize,
+                    fuseSize: fuseChoice.fuseSize,
+                    fuseCategory: fuseChoice.category,
                     gridCostSource: .userEntered,
                     confidence: .userConfigured,
                     source: .userEntered
@@ -243,7 +254,8 @@ struct SettingsGridSection: View {
                 settings.costProfile = settings.costProfile.removingGridCosts(
                     gridCompanyId: dsoId,
                     gridCompanyName: selectedDSOName,
-                    fuseSize: settings.fuseSize,
+                    fuseSize: fuseChoice.fuseSize,
+                    fuseCategory: fuseChoice.category,
                     confidence: .userConfigured,
                     source: .userEntered
                 )
@@ -251,15 +263,34 @@ struct SettingsGridSection: View {
         }
     }
 
-    private func updateFuseSize(_ fuseSize: Int) async {
+    private var fuseChoiceBinding: Binding<GridFuseChoice> {
+        Binding(
+            get: {
+                GridFuseChoice.normalized(
+                    GridFuseChoice(fuseSize: settings.fuseSize, category: settings.costProfile.fuseCategory),
+                    forGridCompany: settings.selectedDSOOrgNo
+                )
+            },
+            set: { choice in
+                Task {
+                    await updateFuseChoice(choice)
+                }
+            }
+        )
+    }
+
+    private func updateFuseChoice(_ choice: GridFuseChoice) async {
+        let normalized = GridFuseChoice.normalized(choice, forGridCompany: settings.selectedDSOOrgNo)
+        settings.fuseSize = normalized.fuseSize
         guard !settings.selectedDSOOrgNo.isEmpty else {
             settings.costProfile = settings.costProfile.updating(
-                fuseSize: fuseSize,
+                fuseSize: normalized.fuseSize,
+                fuseCategory: normalized.category,
                 confidence: settings.costProfile.confidence
             )
             return
         }
 
-        await updateGridCompany(settings.selectedDSOOrgNo)
+        await updateGridCompany(settings.selectedDSOOrgNo, fuseChoice: normalized)
     }
 }

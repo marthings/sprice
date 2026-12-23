@@ -13,7 +13,7 @@ struct AppSettingsView: View {
     @State private var compareFixedPriceOrePerKWh = CostUsageInsights.defaultFixedPriceOrePerKWh
     @State private var temperaturePlaceId = TemperaturePlace.defaultID(forDSO: "")
     @State private var selectedDSOOrgNo = ""
-    @State private var fuseSize = 20
+    @State private var fuseChoice = GridFuseChoice(fuseSize: 20, category: .house)
     @State private var includeHypotheticalEffectTariff = false
     @State private var hasElectricCar = false
     /// First day the agreement above applies. Today unless a later day is picked.
@@ -31,7 +31,6 @@ struct AppSettingsView: View {
 
     private let settings = ConsumptionSettings.shared
     private let gridTariffService = GridTariffService()
-    private let fuseSizes = [16, 20, 25, 35, 50, 63]
 
     private enum Field: Hashable {
         case markup
@@ -62,7 +61,7 @@ struct AppSettingsView: View {
             consumptionSection
             priceAreaSection
             retailContractSection.id("contract")
-            gridTariffSection
+            gridTariffSection.id("grid")
             temperaturePlaceSection
             electricCarSection
             SettingsHistoryDataSection().id("history")
@@ -93,8 +92,11 @@ struct AppSettingsView: View {
         }
         .onChange(of: priceArea) { _, _ in commitImmediately() }
         .onChange(of: contractType) { _, _ in commitImmediately() }
-        .onChange(of: selectedDSOOrgNo) { _, _ in commitImmediately() }
-        .onChange(of: fuseSize) { _, _ in commitImmediately() }
+        .onChange(of: selectedDSOOrgNo) { _, newValue in
+            fuseChoice = GridFuseChoice.normalized(fuseChoice, forGridCompany: newValue)
+            commitImmediately()
+        }
+        .onChange(of: fuseChoice) { _, _ in commitImmediately() }
         .onChange(of: includeHypotheticalEffectTariff) { _, _ in commitEffectTariffToggle() }
         .onChange(of: hasElectricCar) { _, _ in commitElectricCarToggle() }
         .onChange(of: effectiveDate) { _, _ in commitImmediately() }
@@ -291,12 +293,11 @@ struct AppSettingsView: View {
 
             SpriceSettingsMenuPicker(
                 title: "Säkring",
-                selection: $fuseSize,
-                valueText: "\(fuseSize) A",
-                monospacedValue: true
+                selection: $fuseChoice,
+                valueText: fuseChoice.label(forGridCompany: selectedDSOOrgNo)
             ) {
-                ForEach(fuseSizes, id: \.self) { size in
-                    Text("\(size) A").tag(size)
+                ForEach(GridFuseChoice.options(forGridCompany: selectedDSOOrgNo)) { choice in
+                    Text(choice.label(forGridCompany: selectedDSOOrgNo)).tag(choice)
                 }
             }
 
@@ -643,7 +644,10 @@ struct AppSettingsView: View {
         contractPriceOrePerKWh = profile.contractPriceOrePerKWh ?? 0
         retailerMonthlyFee = profile.retailerMonthlyFee
         selectedDSOOrgNo = profile.gridCompanyId ?? settings.selectedDSOOrgNo
-        fuseSize = profile.fuseSize ?? settings.fuseSize
+        fuseChoice = GridFuseChoice.normalized(
+            GridFuseChoice(fuseSize: profile.fuseSize ?? settings.fuseSize, category: profile.fuseCategory),
+            forGridCompany: selectedDSOOrgNo
+        )
         includeHypotheticalEffectTariff = settings.includeHypotheticalEffectTariff
         hasElectricCar = settings.hasElectricCar
         compareFixedPriceOrePerKWh = settings.compareFixedPriceOrePerKWh
@@ -771,22 +775,35 @@ struct AppSettingsView: View {
             next = typedContract
         }
 
+        let selectedFuse = GridFuseChoice.normalized(fuseChoice, forGridCompany: selectedDSOOrgNo)
+        if selectedFuse != fuseChoice {
+            fuseChoice = selectedFuse
+        }
+        let currentFuse = GridFuseChoice(
+            fuseSize: settings.costProfile.fuseSize ?? settings.fuseSize,
+            category: settings.costProfile.fuseCategory
+        )
         let gridSelectionChanged =
             selectedDSOOrgNo != (settings.costProfile.gridCompanyId ?? settings.selectedDSOOrgNo) ||
-            fuseSize != (settings.costProfile.fuseSize ?? settings.fuseSize)
+            selectedFuse != currentFuse
 
         if selectedDSOOrgNo.isEmpty {
             settings.selectedDSOOrgNo = ""
-            settings.fuseSize = fuseSize
+            settings.fuseSize = selectedFuse.fuseSize
             settings.cachedTariff = nil
             next = next.removingGridCosts(
-                fuseSize: fuseSize,
+                fuseSize: selectedFuse.fuseSize,
+                fuseCategory: selectedFuse.category,
                 confidence: next.inferredConfidence(),
                 source: .userEntered
             )
         } else if gridSelectionChanged {
             do {
-                guard let tariff = try await gridTariffService.fetchTariff(forDSO: selectedDSOOrgNo, fuseSize: fuseSize) else {
+                guard let tariff = try await gridTariffService.fetchTariff(
+                    forDSO: selectedDSOOrgNo,
+                    fuseSize: selectedFuse.fuseSize,
+                    fuseCategory: selectedFuse.category
+                ) else {
                     gridTariffError = "Hittade inga elnätspriser för valt elnät."
                     let previous = settings.costProfile
                     settings.costProfile = next.applyingInferredConfidence(configuredSource: .userEntered)
@@ -795,9 +812,9 @@ struct AppSettingsView: View {
                 }
 
                 settings.selectedDSOOrgNo = selectedDSOOrgNo
-                settings.fuseSize = tariff.fuseSize ?? fuseSize
+                settings.fuseSize = tariff.fuseSize ?? selectedFuse.fuseSize
                 settings.cachedTariff = tariff
-                next = applyGridTariff(tariff, to: next)
+                next = applyGridTariff(tariff, to: next, fuseChoice: selectedFuse)
                 gridTariffError = nil
             } catch {
                 gridTariffError = "Kunde inte spara elnätskostnader."
@@ -836,16 +853,24 @@ struct AppSettingsView: View {
         }
     }
 
-    private func applyGridTariff(_ tariff: SimplifiedTariff, to profile: CostProfile) -> CostProfile {
+    private func applyGridTariff(
+        _ tariff: SimplifiedTariff,
+        to profile: CostProfile,
+        fuseChoice: GridFuseChoice
+    ) -> CostProfile {
         var next = profile.updating(
             gridCompanyId: tariff.dsoOrgNo,
             gridCompanyName: tariff.dsoName,
-            fuseSize: tariff.fuseSize ?? fuseSize,
+            fuseSize: tariff.fuseSize ?? fuseChoice.fuseSize,
+            fuseCategory: tariff.fuseCategory ?? fuseChoice.category,
             gridMonthlyFee: tariff.monthlyFixedFee,
             gridTransferOrePerKWh: tariff.energyTariffPerKWh * 100,
             gridCostSource: .localPreset,
             energyTaxOrePerKWh: tariff.energyTaxPerKWh,
-            certificateFeeOrePerKWh: tariff.certificateFeePerKWh,
+            certificateFeeOrePerKWh: ElectricityCertificateFee.orePerKWhInclVAT(
+                providerId: settings.selectedProviderId,
+                gridCompanyId: tariff.dsoOrgNo
+            ),
             confidence: .userConfigured,
             source: .userEntered,
             tariffLastUpdated: Date(),
